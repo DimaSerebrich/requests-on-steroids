@@ -1,4 +1,8 @@
-# Requests
+# Requests on Steroids
+
+This fork of Requests 2.34.2 reduces the cost of preparing requests and reading streamed lines. Long lines accumulate in segments. A CRLF or explicit delimiter spanning two chunks is recognized as a single separator. Install this checkout with `python -m pip install .` and import `requests` as usual. [Python on Steroids workspace and benchmarks](https://github.com/DimaSerebrich/python-on-steroids/blob/codex/cpython-3.15.3/libraries/README.md)
+
+## Requests
 
 [![Version](https://img.shields.io/pypi/v/requests.svg?maxAge=86400)](https://pypi.org/project/requests/)
 [![Supported Versions](https://img.shields.io/pypi/pyversions/requests.svg)](https://pypi.org/project/requests)

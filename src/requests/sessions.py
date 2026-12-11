@@ -87,14 +87,27 @@ def merge_setting(
     if request_setting is None:
         return session_setting
 
-    # Bypass if not a dictionary (e.g. verify)
-    if not (
-        isinstance(session_setting, Mapping) and isinstance(request_setting, Mapping)
+    if (
+        type(request_setting) is dict
+        and (
+            type(session_setting) is dict
+            or type(session_setting) is CaseInsensitiveDict
+        )
+        and (dict_class is OrderedDict or dict_class is CaseInsensitiveDict)
     ):
-        return request_setting
+        # Snapshot the pairs before inserting them, as on the general path.
+        merged_setting = dict_class(list(session_setting.items()))
+        if request_setting:
+            merged_setting.update(list(request_setting.items()))
+    else:
+        # Bypass if not a dictionary (e.g. verify)
+        if not (
+            isinstance(session_setting, Mapping) and isinstance(request_setting, Mapping)
+        ):
+            return request_setting
 
-    merged_setting = dict_class(to_key_val_list(session_setting))  # type: ignore[arg-type]  # isinstance narrows Any to Mapping[Unknown]
-    merged_setting.update(to_key_val_list(request_setting))  # type: ignore[arg-type]
+        merged_setting = dict_class(to_key_val_list(session_setting))  # type: ignore[arg-type]  # isinstance narrows Any to Mapping[Unknown]
+        merged_setting.update(to_key_val_list(request_setting))  # type: ignore[arg-type]
 
     # Remove keys that are set to None. Extract keys first to avoid altering
     # the dictionary during iteration.
@@ -521,16 +534,13 @@ class Session(SessionRedirectMixin):
         url = cast("_t.UriType", request.url)
         method = cast(str, request.method)
 
-        cookies = request.cookies or {}
-
-        # Bootstrap CookieJar.
-        if not isinstance(cookies, cookielib.CookieJar):
+        cookies = request.cookies or None
+        if cookies is not None and not isinstance(cookies, cookielib.CookieJar):
             cookies = cookiejar_from_dict(cookies)
 
-        # Merge with session cookies
-        merged_cookies = merge_cookies(
-            merge_cookies(RequestsCookieJar(), self.cookies), cookies
-        )
+        merged_cookies = merge_cookies(RequestsCookieJar(), self.cookies)
+        if cookies is not None:
+            merged_cookies = merge_cookies(merged_cookies, cookies)
 
         # Set environment's basic authentication if not explicitly set.
         auth = request.auth

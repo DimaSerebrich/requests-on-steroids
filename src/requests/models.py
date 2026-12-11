@@ -13,6 +13,7 @@ import datetime
 # Implicit import within threads may cause LookupError when standard library is in a ZIP,
 # such as in Embedded Python. See https://github.com/psf/requests/issues/3578.
 import encodings.idna  # noqa: F401  # type: ignore[reportUnusedImport]
+from collections import OrderedDict
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping
 from io import UnsupportedOperation
 from typing import (
@@ -159,26 +160,32 @@ class RequestEncodingMixin:
         if parameters are supplied as a dict.
         """
 
-        if isinstance(data, (str, bytes)):
-            return data
-        elif isinstance(data, _SupportsRead):
+        if type(data) is dict or (type(data) is OrderedDict and not vars(data)):
+            # Plain mappings have neither a read method nor custom iteration.
+            pairs = list(data.items())
+        elif isinstance(data, (str, bytes)) or isinstance(data, _SupportsRead):
             return data
         elif hasattr(data, "__iter__"):
-            result: list[tuple[bytes, bytes]] = []
-            for k, vs in to_key_val_list(data):
-                if isinstance(vs, basestring) or not hasattr(vs, "__iter__"):
-                    vs = [vs]
-                for v in vs:
-                    if v is not None:
-                        result.append(
-                            (
-                                k.encode("utf-8") if isinstance(k, str) else k,
-                                v.encode("utf-8") if isinstance(v, str) else v,
-                            )
-                        )
-            return urlencode(result, doseq=True)
+            pairs = to_key_val_list(data)
         else:
             return data  # type: ignore[return-value]  # unreachable for valid _t.DataType
+
+        if not pairs:
+            return ""
+
+        result: list[tuple[bytes, bytes]] = []
+        for k, vs in pairs:
+            if isinstance(vs, basestring) or not hasattr(vs, "__iter__"):
+                vs = [vs]
+            for v in vs:
+                if v is not None:
+                    result.append(
+                        (
+                            k.encode("utf-8") if isinstance(k, str) else k,
+                            v.encode("utf-8") if isinstance(v, str) else v,
+                        )
+                    )
+        return urlencode(result, doseq=True)
 
     @staticmethod
     def _encode_files(
@@ -1000,31 +1007,68 @@ class Response:
         The decode_unicode param works the same as in `iter_content`, with the
         same caveats.
 
+        Line boundaries are independent of chunk boundaries. By default CRLF
+        is a single line break. With an explicit nonempty delimiter, a trailing
+        delimiter yields a final empty field at end of stream.
+
         .. note:: This method is not reentrant safe.
         """
 
+        fragments: list[str | bytes] = []
         pending: str | bytes | None = None
+        overlap = len(delimiter) - 1 if delimiter else 0
+        after_cr = False
 
         for chunk in self.iter_content(
             chunk_size=chunk_size, decode_unicode=decode_unicode
         ):
-            if pending is not None:
-                # TODO: remove cast after iter_lines rewrite
-                chunk = cast("str | bytes", pending + chunk)  # type: ignore[operator]
+            if not chunk:
+                continue
+            if pending:
+                chunk = pending + chunk  # type: ignore[operator]
+            elif after_cr:
+                # CR already ended its line, even if LF arrives in the next chunk.
+                after_cr = False
+                if chunk[0] in (10, "\n"):
+                    chunk = chunk[1:]
+                    if not chunk:
+                        continue
 
             if delimiter:
                 lines = chunk.split(delimiter)  # type: ignore[arg-type]
-            else:
-                lines = chunk.splitlines()
-
-            if lines and lines[-1] and chunk and lines[-1][-1] == chunk[-1]:
                 pending = lines.pop()
+            elif type(chunk) is bytes and 13 not in chunk:
+                # Bytes only split on CR and LF. Without CR, split directly on LF.
+                lines = chunk.split(b"\n")
+                pending = lines.pop() or None
             else:
-                pending = None
+                last = chunk[-1]
+                after_cr = last in (13, "\r")
+                lines = chunk.splitlines()
+                pending = lines.pop() if lines[-1] and lines[-1][-1] == last else None
 
-            yield from lines
+            if lines:
+                if fragments:
+                    fragments.append(lines[0])
+                    lines[0] = chunk[:0].join(fragments)  # type: ignore[arg-type]
+                    fragments.clear()
+                yield from lines
+            elif pending:
+                # No complete line. Save the data once; only a possible delimiter
+                # prefix needs to be examined again when the next chunk arrives.
+                if overlap:
+                    if len(pending) > overlap:
+                        fragments.append(pending[:-overlap])
+                        pending = pending[-overlap:]
+                else:
+                    fragments.append(pending)
+                    pending = None
 
-        if pending is not None:
+        if fragments:
+            if pending:
+                fragments.append(pending)
+            yield fragments[0][:0].join(fragments)  # type: ignore[arg-type]
+        elif pending is not None:
             yield pending
 
     @property
